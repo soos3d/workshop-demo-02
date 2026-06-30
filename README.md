@@ -141,11 +141,6 @@ src/
 | `ethers` | Signature serialization (`Signature.from`) + `personal_sign` via BrowserProvider |
 | `next` (13.4) | Framework (Pages Router) |
 
-## Known Issues
-
-- Magic SDK cannot sign EIP-7702 authorizations with `chainId: 0` (chain-agnostic). The workaround is pre-delegating with chain-specific auth before creating UA transactions.
-- AA24 signature error when combining delegation + transaction in one step (mitigated with split flow).
-
 ## Resources
 
 - [Universal Accounts Docs](https://developers.particle.network/universal-accounts/cha/overview)

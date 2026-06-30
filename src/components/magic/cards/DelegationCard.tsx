@@ -10,10 +10,12 @@ const DelegationCard = () => {
     universalAccount,
     isDelegated,
     ensureDelegated,
+    undelegate,
     loading,
   } = useUniversalAccount();
 
   const [delegating, setDelegating] = useState(false);
+  const [undelegating, setUndelegating] = useState(false);
 
   const handleDelegate = useCallback(async () => {
     if (!universalAccount) return;
@@ -32,6 +34,24 @@ const DelegationCard = () => {
       setDelegating(false);
     }
   }, [universalAccount, ensureDelegated]);
+
+  const handleUndelegate = useCallback(async () => {
+    if (!universalAccount) return;
+
+    setUndelegating(true);
+    try {
+      await undelegate();
+      showToast({ message: 'Undelegation on Base succeeded!', type: 'success' });
+    } catch (err: any) {
+      console.error('Undelegation failed:', err);
+      showToast({
+        message: 'Undelegation failed: ' + (err?.message || String(err)),
+        type: 'error',
+      });
+    } finally {
+      setUndelegating(false);
+    }
+  }, [universalAccount, undelegate]);
 
   if (loading) {
     return (
@@ -52,12 +72,19 @@ const DelegationCard = () => {
         </span>
       </div>
 
-      {!isDelegated && (
+      {!isDelegated ? (
         <FormButton
           onClick={handleDelegate}
           disabled={delegating || !universalAccount}
         >
           {delegating ? 'Delegating...' : 'Delegate on Base'}
+        </FormButton>
+      ) : (
+        <FormButton
+          onClick={handleUndelegate}
+          disabled={undelegating || !universalAccount}
+        >
+          {undelegating ? 'Undelegating...' : 'Undelegate on Base'}
         </FormButton>
       )}
     </Card>
