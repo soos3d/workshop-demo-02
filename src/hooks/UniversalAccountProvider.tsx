@@ -8,6 +8,9 @@ import { ReactNode, createContext, useCallback, useContext, useEffect, useMemo, 
 import { useMagic } from './MagicProvider';
 
 const BASE_CHAIN_ID = 8453;
+// EIP-7702: an authorization targeting the zero address clears the EOA's
+// delegation indicator, reverting it to a plain EOA.
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
 type AccountInfo = {
   ownerAddress: string;
@@ -22,6 +25,7 @@ type UAContextType = {
   isDelegated: boolean;
   refreshBalance: () => Promise<void>;
   ensureDelegated: () => Promise<void>;
+  undelegate: () => Promise<void>;
   signAndSend: (transaction: { rootHash: string } & Record<string, any>) => Promise<{ transactionId: string }>;
   loading: boolean;
 };
@@ -33,6 +37,7 @@ const UAContext = createContext<UAContextType>({
   isDelegated: false,
   refreshBalance: async () => {},
   ensureDelegated: async () => {},
+  undelegate: async () => {},
   signAndSend: async () => ({ transactionId: '' }),
   loading: false,
 });
@@ -71,7 +76,6 @@ export const UniversalAccountProvider = ({ children }: { children: ReactNode }) 
       },
       tradeConfig: {
         slippageBps: 100, // 1% slippage tolerance
-        universalGas: false,
       },
     });
 
@@ -134,11 +138,36 @@ export const UniversalAccountProvider = ({ children }: { children: ReactNode }) 
     [magic],
   );
 
-  // Pre-delegate the EOA on Base via a Type-4 transaction.
-  // Magic SDK cannot sign EIP-7702 authorizations with chainId 0 (chain-agnostic),
-  // so we pre-delegate with chain-specific auth before creating UA transactions.
+  // Submit a Type-4 (EIP-7702) transaction from the EOA on Base.
+  // `resolveTarget(auth)` picks the delegation target: the UA implementation
+  // address to delegate, or the zero address to undelegate. Magic SDK cannot
+  // sign authorizations with chainId 0 (chain-agnostic), so we use chain-specific
+  // auth. The EOA sends its own tx, so the authorization nonce is current + 1.
+  const submit7702Delegation = useCallback(
+    async (resolveTarget: (auth: any) => string) => {
+      if (!universalAccount || !magic || !userAddress) {
+        throw new Error('Universal Account or wallet not ready');
+      }
+
+      await magic.evm.switchChain(BASE_CHAIN_ID);
+
+      const [auth] = await universalAccount.getEIP7702Auth([BASE_CHAIN_ID]);
+      const authorization = await signEip7702Auth(resolveTarget(auth), BASE_CHAIN_ID, auth.nonce + 1);
+
+      await magic.wallet.send7702Transaction({
+        to: userAddress,
+        data: '0x',
+        authorizationList: [authorization],
+      });
+
+      await refreshDelegationStatus();
+    },
+    [universalAccount, magic, userAddress, signEip7702Auth, refreshDelegationStatus],
+  );
+
+  // Pre-delegate the EOA on Base, upgrading it to the Particle Universal Account.
   const ensureDelegated = useCallback(async () => {
-    if (!universalAccount || !magic || !userAddress) {
+    if (!universalAccount) {
       throw new Error('Universal Account or wallet not ready');
     }
 
@@ -149,19 +178,24 @@ export const UniversalAccountProvider = ({ children }: { children: ReactNode }) 
       return;
     }
 
-    await magic.evm.switchChain(BASE_CHAIN_ID);
+    await submit7702Delegation((auth) => auth.address);
+  }, [universalAccount, refreshDelegationStatus, submit7702Delegation]);
 
-    const [auth] = await universalAccount.getEIP7702Auth([BASE_CHAIN_ID]);
-    const authorization = await signEip7702Auth(auth.address, BASE_CHAIN_ID, auth.nonce + 1);
+  // Revert the EOA on Base back to a plain EOA by delegating to the zero address.
+  const undelegate = useCallback(async () => {
+    if (!universalAccount) {
+      throw new Error('Universal Account or wallet not ready');
+    }
 
-    await magic.wallet.send7702Transaction({
-      to: userAddress,
-      data: '0x',
-      authorizationList: [authorization],
-    });
+    const deployments = await universalAccount.getEIP7702Deployments();
+    const base = deployments.find((d: any) => d.chainId === BASE_CHAIN_ID);
+    if (!base || !(base as any).isDelegated) {
+      await refreshDelegationStatus();
+      return;
+    }
 
-    await refreshDelegationStatus();
-  }, [universalAccount, magic, userAddress, signEip7702Auth, refreshDelegationStatus]);
+    await submit7702Delegation(() => ZERO_ADDRESS);
+  }, [universalAccount, refreshDelegationStatus, submit7702Delegation]);
 
   const signAndSend = useCallback(
     async (transaction: { rootHash: string; userOps?: any[] } & Record<string, any>) => {
@@ -225,10 +259,11 @@ export const UniversalAccountProvider = ({ children }: { children: ReactNode }) 
       isDelegated,
       refreshBalance,
       ensureDelegated,
+      undelegate,
       signAndSend,
       loading,
     }),
-    [universalAccount, accountInfo, primaryAssets, isDelegated, refreshBalance, ensureDelegated, signAndSend, loading],
+    [universalAccount, accountInfo, primaryAssets, isDelegated, refreshBalance, ensureDelegated, undelegate, signAndSend, loading],
   );
 
   return <UAContext.Provider value={value}>{children}</UAContext.Provider>;
